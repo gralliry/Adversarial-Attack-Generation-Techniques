@@ -1,7 +1,6 @@
 '''VGG11/13/16/19 in Pytorch.'''
 import torch
-import torch.nn as nn
-
+from torch import nn
 
 cfg = {
     'VGG11': [64, 'M', 128, 'M', 256, 256, 'M', 512, 512, 'M', 512, 512, 'M'],
@@ -13,7 +12,7 @@ cfg = {
 
 class VGG(nn.Module):
     def __init__(self, vgg_name):
-        super(VGG, self).__init__()
+        super().__init__()
         self.features = self._make_layers(cfg[vgg_name])
         self.classifier = nn.Linear(512, 10)
 

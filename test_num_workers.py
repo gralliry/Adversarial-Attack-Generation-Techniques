@@ -1,7 +1,7 @@
-# -*- coding: utf-8 -*-
 # @Description: Select the optimal number of num workers by uptime
-import time
 import multiprocessing as mp
+import time
+
 import torch
 import torchvision
 from torchvision import transforms

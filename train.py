@@ -1,16 +1,13 @@
-# -*- coding: utf-8 -*-
 # @Description:
+import argparse
 import os
-from tqdm import tqdm
 
 import torch.optim
-from torch.utils.tensorboard import SummaryWriter
-
 from torch.utils.data.dataloader import DataLoader
+from torch.utils.tensorboard.writer import SummaryWriter
 from torchvision import transforms
 from torchvision.datasets import CIFAR10
-
-import argparse
+from tqdm import tqdm
 
 from models import IndentifyModel
 

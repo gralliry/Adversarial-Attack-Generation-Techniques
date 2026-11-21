@@ -1,8 +1,8 @@
-# -*- coding: utf-8 -*-
 # @Description:
-import torch
 import numpy as np
+import torch
 from torch.functional import F
+
 from .base import BaseModel
 
 

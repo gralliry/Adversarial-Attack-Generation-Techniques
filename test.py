@@ -1,16 +1,13 @@
-# -*- coding: utf-8 -*-
 # @Description:
 import argparse
 import warnings
 
-from tqdm import tqdm
-
 import torch
 from torch.utils.data.dataloader import DataLoader
-from torchvision import transforms, datasets
+from torchvision import datasets, transforms
+from tqdm import tqdm
 
 from attack import *
-
 from models import IndentifyModel
 
 parser = argparse.ArgumentParser()

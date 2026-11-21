@@ -1,15 +1,14 @@
-# -*- coding: utf-8 -*-
 # @Description:
 import torch
-from torch import nn
 import torch.nn.functional as F
+from torch import nn
 
 from .base import BaseModel
 
 
 class BasicBlock(nn.Module):
     def __init__(self, planes):
-        super(BasicBlock, self).__init__()
+        super().__init__()
         self.layer = nn.Sequential(
             nn.Conv2d(planes, planes, kernel_size=3, stride=1, padding=1, bias=False),
             nn.BatchNorm2d(planes),
@@ -32,7 +31,7 @@ class ResidualModel(nn.Module):
     """
 
     def __init__(self):
-        super(ResidualModel, self).__init__()
+        super().__init__()
         self.conv1 = nn.Conv2d(3, 128, kernel_size=3, stride=1, padding=1, bias=False)
         self.bn1 = nn.BatchNorm2d(128)
         self.layer1 = BasicBlock(128)

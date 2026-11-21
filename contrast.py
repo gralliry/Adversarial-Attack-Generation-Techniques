@@ -1,19 +1,29 @@
-# -*- coding: utf-8 -*-
 # @Description:
+import argparse
 import os
-
-import torch
-import torchvision
-import matplotlib.pyplot as plt
 import warnings
 
-import argparse
-
+import matplotlib.pyplot as plt
+import torch
+import torchvision
 from torchvision import transforms
+
+# Adversarial model
+from attack import (
+    CW,
+    FGSM,
+    I_FGSM,
+    JSMA,
+    L_BFGS,
+    MI_FGSM,
+    ONE_PIXEL,
+    UPSET,
+    DeepFool,
+    ResidualModel,
+)
+
 # Identify model
 from models import IndentifyModel
-# Adversarial model
-from attack import FGSM, I_FGSM, MI_FGSM, L_BFGS, DeepFool, CW, JSMA, ONE_PIXEL, UPSET, ResidualModel
 
 parser = argparse.ArgumentParser()
 parser.add_argument('-m', '--method',

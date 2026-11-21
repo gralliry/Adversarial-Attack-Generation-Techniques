@@ -1,7 +1,6 @@
-# -*- coding: utf-8 -*-
 # @Description:
 import torch
-import torch.optim as optim
+from torch import optim
 
 from .base import BaseModel
 

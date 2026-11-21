@@ -5,8 +5,8 @@ Paper: "EfficientNet: Rethinking Model Scaling for Convolutional Neural Networks
 Reference: https://github.com/keras-team/keras-applications/blob/master/keras_applications/efficientnet.py
 '''
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from torch import nn
 
 
 def swish(x):
@@ -26,7 +26,7 @@ class SE(nn.Module):
     '''Squeeze-and-Excitation block with Swish.'''
 
     def __init__(self, in_channels, se_channels):
-        super(SE, self).__init__()
+        super().__init__()
         self.se1 = nn.Conv2d(in_channels, se_channels,
                              kernel_size=1, bias=True)
         self.se2 = nn.Conv2d(se_channels, in_channels,
@@ -51,7 +51,7 @@ class Block(nn.Module):
                  expand_ratio=1,
                  se_ratio=0.,
                  drop_rate=0.):
-        super(Block, self).__init__()
+        super().__init__()
         self.stride = stride
         self.drop_rate = drop_rate
         self.expand_ratio = expand_ratio
@@ -106,7 +106,7 @@ class Block(nn.Module):
 
 class EfficientNet(nn.Module):
     def __init__(self, cfg, num_classes=10):
-        super(EfficientNet, self).__init__()
+        super().__init__()
         self.cfg = cfg
         self.conv1 = nn.Conv2d(3,
                                32,

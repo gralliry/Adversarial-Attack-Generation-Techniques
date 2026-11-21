@@ -1,13 +1,12 @@
-# -*- coding: utf-8 -*-
 # @Description: This is used to train the disturbance generation model required by the UPSET method
 import argparse
 import os.path
 
-from tqdm import tqdm
 import torch
 from torch.utils.data.dataloader import DataLoader
 from torchvision import transforms
 from torchvision.datasets import CIFAR10
+from tqdm import tqdm
 
 from attack.upset import ResidualModel
 from models import IndentifyModel
