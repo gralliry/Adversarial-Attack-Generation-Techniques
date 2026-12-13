@@ -2,11 +2,12 @@
 
 import torch
 
-from .base import BaseModel
 
-
-class FGSM(BaseModel):
-    def __init__(self, model, epsilon=0.06, cuda=True):
+class FGSM:
+    def __init__(self, model, device: str | torch.device = "cpu",
+        epsilon=0.06,
+        is_targeted=False
+    ):
         """
         FGSM
 
@@ -16,34 +17,27 @@ class FGSM(BaseModel):
         :param model:
         :param epsilon:   Amplitude of disturbance
         """
-        super().__init__(model=model, cuda=cuda)
-
-        self.criterion = torch.nn.CrossEntropyLoss().to(self.device)
+        self.model = model.to(device)
+        self.criterion = torch.nn.CrossEntropyLoss().to(device)
         self.epsilon = epsilon
+        self.is_targeted = is_targeted
 
-    def attack(self, image, target, is_targeted=False):
+    def attack(self, image, target):
         """
         FGSM
-        :param image:  Tensors that need to be processed
-        :param target: tag value
-        :param is_targeted:
+        :param image:  Tensor (batch, channels, height, width) in [0, 1],
+                       on the model device
+        :param target: Tensor of shape (batch, classes) on the image device;
+                       each row selects a class by argmax
         :return:       Adversarial sample generated
         """
-        # Set the requires_grad of the input tensor to True to calculate the gradient
         pert_image = image.clone().detach().requires_grad_(True)
-        # The evaluation mode is set, but the gradient is calculated normally
-        # self.model.eval()
+        target = target.argmax(dim=1)
         with torch.enable_grad():
-            # Use the model for forward propagation
             output = self.model(pert_image)
-            # Calculate the loss function
-            if is_targeted:
-                loss = -self.criterion(output, target)
-            else:
-                loss = self.criterion(output, target)
-            # Backpropagation, calculating the gradient
-            loss.backward()
-            # Limit the generated adversarial samples to the range of [0, 1].
-            pert_image = torch.clamp(pert_image + self.epsilon * pert_image.grad.sign(), 0, 1)
+            loss = self.criterion(output, target)
+            if self.is_targeted:
+                loss = -loss
+            grad = torch.autograd.grad(loss, pert_image)[0]
 
-        return pert_image.detach()
+        return torch.clamp(pert_image.detach() + self.epsilon * grad.sign(), 0, 1)

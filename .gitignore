@@ -17,3 +17,4 @@ output/*
 tensorboard/*
 !tensorboard/.gitkeep
 
+/attack/tests/*

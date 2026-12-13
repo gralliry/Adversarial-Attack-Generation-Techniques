@@ -1,114 +1,134 @@
 # @Description:
 import argparse
-import warnings
 
 import torch
-from torch.utils.data.dataloader import DataLoader
+from torch.utils.data import DataLoader, Subset
 from torchvision import datasets, transforms
 from tqdm import tqdm
 
-from attack import *
-from models import IndentifyModel
+from attack import (
+    CW,
+    FGSM,
+    I_FGSM,
+    JSMA,
+    L_BFGS,
+    MI_FGSM,
+    ONE_PIXEL,
+    UPSET,
+    DeepFool,
+    ResidualModel,
+)
+from models import DefaultModel
 
-parser = argparse.ArgumentParser()
-parser.add_argument('-m', '--method', required=True,
-                    choices=['L-BFGS', "FGSM", 'I-FGSM', 'JSMA', 'ONE-PIXEL', 'CW', 'DEEPFOOL', 'MI-FGSM', 'UPSET'],
-                    help="Test method: L-BFGS, FGSM, I-FGSM, JSMA, ONE-PIXEL, CW, DEEPFOOL, MI-FGSM, UPSET")
-parser.add_argument('-c', '--count', default=1000, type=int,
-                    help="Number of tests (default is 500), but if the number of test datasets is less than this "
-                         "number, the number of test datasets prevails")
-parser.add_argument("-p", "--path", required=True, type=str, help="Path of model")
-args = parser.parse_args()
+
+def format_rate(numerator, denominator):
+    if denominator == 0:
+        return f"{numerator}/{denominator} (N/A: denominator is zero)"
+    return f"{numerator}/{denominator} ({numerator / denominator:.2%})"
 
 
-def main():
-    transform = transforms.Compose([
-        transforms.ToTensor(),
-    ])
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "-m", "--method", required=True, type=str.upper,
+        choices=["L-BFGS", "FGSM", "I-FGSM", "JSMA", "ONE-PIXEL", "CW", "DEEPFOOL", "MI-FGSM", "UPSET"],
+        help="Attack method",
+    )
+    parser.add_argument(
+        "-c", "--count", default=1000, type=int,
+        help="Number of samples to test (default: 1000; limited to dataset size)",
+    )
+    parser.add_argument("-p", "--path", required=True, help="Path to the classifier weights")
+    parser.add_argument(
+        "-t", "--target", type=int, choices=range(10),
+        help="Fixed target class (0-9). JSMA defaults to the next class. For UPSET, "
+             "the target must match the generator's training target; omit it for an untargeted generator.",
+    )
+    parser.add_argument(
+        "--upset-path", help="Path to trained UPSET generator weights (required for UPSET)",
+    )
+    args = parser.parse_args(argv)
+    if args.count <= 0:
+        parser.error("--count must be a positive integer")
+    if args.method == "DEEPFOOL" and args.target is not None:
+        parser.error("DeepFool is untargeted and does not accept --target")
+    if args.method == "UPSET" and not args.upset_path:
+        parser.error("--upset-path is required for UPSET")
 
+    transform = transforms.Compose([transforms.ToTensor()])
     dataset = datasets.CIFAR10("./datasets", train=False, transform=transform)
-
-    # There are some methods that support batch_size is not 1,
-    # just set it according to the method, if you don't know, then keep 1
-    dataloader = DataLoader(dataset, batch_size=1, shuffle=False, num_workers=4, drop_last=True)
+    max_counter = min(args.count, len(dataset))
+    dataloader = DataLoader(
+        Subset(dataset, range(max_counter)), batch_size=1, shuffle=False, num_workers=4,
+    )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-    model = IndentifyModel().to(device)
-    # -------------------------------------------
-    # Here, you can load the trained model parameter file
-    # Once loaded, you can delete the warning
+    model = DefaultModel().to(device)
     model.load_state_dict(torch.load(args.path, map_location=device, weights_only=True))
-
+    model.eval()
     print("The Pre-Trained Model is Loaded")
 
-    # -------------------------------------------
-    method = args.method.upper()
-    if method == "L-BFGS":
-        attacker = L_BFGS(model=model)
-    elif method == "FGSM":
-        attacker = FGSM(model=model)
-    elif method == "I-FGSM":
-        attacker = I_FGSM(model=model)
-    elif method == "JSMA":
-        attacker = JSMA(model=model)
-    elif method == "ONE-PIXEL":
-        attacker = ONE_PIXEL(model=model)
-    elif method == "CW":
-        attacker = CW(model=model)
-    elif method == "DEEPFOOL":
-        attacker = DeepFool(model=model)
-    elif method == "MI-FGSM":
-        attacker = MI_FGSM(model=model)
-    elif method == "UPSET":
-        residual_model = ResidualModel().to(device)
-        warnings.warn("You Must Load The Parameter of UPSET Model")
-        # residual_model.load_state_dict(torch.load("./parameter/UPSET/0/1.pth"))
-        attacker = UPSET(model=model, residual_model=residual_model)
+    is_targeted = args.method == "JSMA" or args.target is not None
+    selectable_attacks = {
+        "L-BFGS": L_BFGS,
+        "FGSM": FGSM,
+        "I-FGSM": I_FGSM,
+        "ONE-PIXEL": ONE_PIXEL,
+        "CW": CW,
+        "MI-FGSM": MI_FGSM,
+    }
+    if args.method in selectable_attacks:
+        attacker = selectable_attacks[args.method](model=model, device=device, is_targeted=is_targeted)
+    elif args.method == "JSMA":
+        attacker = JSMA(model=model, device=device)
+    elif args.method == "DEEPFOOL":
+        attacker = DeepFool(model=model, device=device)
     else:
-        raise ValueError(f"Unknown Method: {method}")
-    # -------------------------------------------
-    # begin to test
-    counter = 0
-    max_counter = min(args.count, len(dataloader))
+        residual_model = ResidualModel().to(device)
+        residual_model.load_state_dict(torch.load(args.upset_path, map_location=device, weights_only=True))
+        residual_model.eval()
+        attacker = UPSET(model=model, residual_model=residual_model, device=device)
+
     print(f"Total Test Num: {max_counter}")
-    # Overall accuracy
     total_num = 0
-    total_origin_accuracy = 0
-    total_attack_accuracy = 0
+    clean_correct = 0
+    attack_correct = 0
+    eligible_num = 0
+    successful_num = 0
 
-    model.eval()
-    # This is based on the minimum number of max_count and datasets you set
-    tqdm_dataloader = tqdm(dataloader, desc="Test", total=max_counter)
-    for image, target in tqdm_dataloader:
-        # Update the progress bar
-        image, target = image.to(device), target.to(device)
+    for image, true_label in tqdm(dataloader, desc="Test", total=max_counter):
+        image, true_label = image.to(device), true_label.to(device)
+        if args.target is not None:
+            attack_target = torch.full_like(true_label, args.target)
+        elif args.method == "JSMA":
+            attack_target = (true_label + 1) % 10
+        else:
+            attack_target = true_label
 
-        # Initial results (not attacked)
-        orinal_output = attacker.forward(image)
+        with torch.no_grad():
+            clean_prediction = model(image).argmax(dim=1)
+        pert_image = attacker.attack(image, torch.nn.functional.one_hot(attack_target, num_classes=10))
+        with torch.no_grad():
+            attack_prediction = model(pert_image).argmax(dim=1)
 
-        # Generate an attack image
-        pert_image = attacker.attack(image, target)
-        # post-attack result
-        attack_output = attacker.forward(pert_image)
+        clean_matches = clean_prediction.eq(true_label)
+        attack_matches = attack_prediction.eq(true_label)
+        eligible = clean_matches
+        if is_targeted:
+            eligible = eligible & attack_target.ne(true_label)
+            success = attack_prediction.eq(attack_target)
+        else:
+            success = ~attack_matches
 
-        counter += 1
         total_num += image.size(0)
-        attack_accuracy = target.eq(attack_output.argmax(1)).sum().item()
-        origin_accuracy = target.eq(orinal_output.argmax(1)).sum().item()
+        clean_correct += clean_matches.sum().item()
+        attack_correct += attack_matches.sum().item()
+        eligible_num += eligible.sum().item()
+        successful_num += (eligible & success).sum().item()
 
-        total_origin_accuracy += origin_accuracy
-        total_attack_accuracy += attack_accuracy
-
-        tqdm_dataloader.set_postfix(AttackAcc=f"{attack_accuracy / image.size(0)}",
-                                    OriginAcc=f"{origin_accuracy / image.size(0)}")
-
-        if tqdm_dataloader.n >= max_counter:
-            break
-
-    print(f"{attacker.__class__.__name__} "
-          f"Initial      Accuracy Rate: {total_origin_accuracy / total_num} "
-          f"After-attack Accuracy Rate: {total_attack_accuracy / total_num} ")
+    print(f"Clean accuracy: {format_rate(clean_correct, total_num)}")
+    print(f"After-attack accuracy: {format_rate(attack_correct, total_num)}")
+    print(f"Attack success rate: {format_rate(successful_num, eligible_num)}")
 
 
 if __name__ == "__main__":

@@ -1,11 +1,9 @@
 # @Description:
 import torch
 
-from .base import BaseModel
 
-
-class DeepFool(BaseModel):
-    def __init__(self, model, overshoot=0.001, iters=10, cuda=True):
+class DeepFool:
+    def __init__(self, model, device: str | torch.device = "cpu", overshoot=0.001, iters=10):
         """
         DeepFool
 
@@ -16,71 +14,71 @@ class DeepFool(BaseModel):
         :param model:
         :param overshoot: Maximum limit
         :param iters:     The number of iterations
-        :param cuda:      Whether to start CUDA
+        :param device:      Device for the model
         """
-        super().__init__(model=model, cuda=cuda)
+        self.model = model.to(device)
 
         self.overshoot = overshoot
         self.iters = iters
 
-    def attack(self, image, target, is_targeted=False):
+    def attack(self, image, target):
         """
         DeepFool
-        Only data with batch_size = 1 will be accepted
-        :param image:  Tensors that need to be processed
-        :param target: the target is useless, leave it alone
-        :param is_targeted: the is_targeted is useless, leave it alone
+        :param image:  Tensor (batch, channels, height, width) in [0, 1],
+                       on the model device; attacked independently
+        :param target: Unused; the attack changes the model's original prediction
         :return:       Adversarial samples generated
         """
-        assert image.size(0) == 1, ValueError("Only data with batch_size = 1 will be accepted")
-        assert is_targeted is False, ValueError("DeepFool must be not targeted")
-        # pert_image = self.totensor(image)
-        x = image.clone().detach().requires_grad_(True)
-        # The gradient gap from the current label to the correct label
-        w = torch.zeros_like(image)
-        r_tot = torch.zeros_like(image)
-        # Get the right predicted output
-        f_image = self.model(image)
-        # Get index sorting for the correctness of all labels
-        i_classes = f_image[0].argsort().cpu().numpy()[::-1]
+        result = image.clone().detach()
+        for index in range(image.size(0)):
+            result[index:index + 1] = self._attack_single(image[index:index + 1])
+        return result
+
+    def _attack_single(self, image):
+        original = image.clone().detach()
+        x = original.clone()
+        r_tot = torch.zeros_like(original)
+        original_class = None
 
         with torch.enable_grad():
             for _ in range(self.iters):
-                # Gets the label of the image after adding the perturbation
-                fs = self.model(x)
-                k_i = fs.argmax(dim=1)
-                # If the label is still the correct label after the prediction
-                if k_i != target:
-                    # Successfully generate adversarial samples and exit directly
+                x = x.detach().requires_grad_(True)
+                logits = self.model(x)
+                scores = logits.detach()
+                if not torch.isfinite(scores).all():
                     break
-                # Set the minimum loss to 0
-                pert = 0
-                # Backpropagation for the correct labels
-                fs[0, i_classes[0]].backward(retain_graph=True)
-                # The gradient of the current correct label
-                grad_orig = x.grad.data.clone().detach()
-                for k in range(1, i_classes.shape[0]):
-                    # Backpropagation for each corresponding label
-                    fs[0, i_classes[k]].backward(retain_graph=True)
-                    # The gradient of the current label
-                    cur_grad = x.grad.data.clone().detach()
-                    # Calculate the gradient gap from the current label to the correct label
-                    w_k = cur_grad - grad_orig
-                    # Calculates the difference between the current label output and the correct label output
-                    f_k = fs[0, i_classes[k]] - fs[0, i_classes[0]]
-                    # Calculate the normalized perturbation magnitude
-                    pert_k = f_k.abs() / torch.linalg.norm(w_k.flatten())
-                    # Select the larger loss and replace
-                    if pert_k > pert:
-                        pert = pert_k
-                        w = w_k
+                current_class = scores[0].argmax().item()
+                if original_class is None:
+                    original_class = current_class
+                elif current_class != original_class:
+                    break
+                candidates = [k for k in range(scores.shape[1]) if k != original_class]
+                best = None
+                # A small step beyond a boundary also handles exact score ties.
+                step = max(1e-7, torch.finfo(x.dtype).eps)
+                for index, k in enumerate(candidates):
+                    # The score-difference gradient is the boundary normal.
+                    difference = logits[0, k] - logits[0, original_class]
+                    w_k = torch.autograd.grad(
+                        difference, x, retain_graph=index < len(candidates) - 1
+                    )[0]
+                    norm = torch.linalg.vector_norm(w_k)
+                    if not torch.isfinite(norm) or norm <= 0:
+                        continue
+                    distance = (scores[0, k] - scores[0, original_class]).abs() / norm
+                    if not torch.isfinite(distance) or (best is not None and distance >= best[0]):
+                        continue
+                    candidate_r = r_tot + (distance + step) * (w_k / norm)
+                    if not torch.isfinite(candidate_r).all():
+                        continue
+                    candidate_x = torch.clamp(original + (1 + self.overshoot) * candidate_r, 0, 1)
+                    # Skip steps blocked entirely by the pixel bounds.
+                    if torch.equal(candidate_x, x.detach()):
+                        continue
+                    best = (distance, candidate_r, candidate_x)
 
-                # Prevent a pert of 0
-                # from normalizing the magnitude of the perturbation and keep it in the direction of gradient w
-                r_tot = r_tot + (pert + 1e-7) * w / torch.linalg.norm(w)
-
-                # Add perturbations to the original image to generate adversarial samples
-                x = image + (1 + self.overshoot) * r_tot
-                x = torch.clamp(x, 0, 1).detach().requires_grad_(True)
+                if best is None:
+                    break
+                _, r_tot, x = best
 
         return x.detach()

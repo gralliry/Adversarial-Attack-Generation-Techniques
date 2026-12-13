@@ -28,7 +28,7 @@ from .resnet import *
 
 # IndentifyModel = SimpleDLA
 # IndentifyModel = VGG # ('VGG19')
-IndentifyModel = ResNet18
+DefaultModel = ResNet18
 # IndentifyModel = PreActResNet18
 # IndentifyModel = GoogLeNet
 # IndentifyModel = DenseNet121

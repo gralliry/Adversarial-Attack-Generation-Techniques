@@ -2,11 +2,9 @@
 
 import torch
 
-from .base import BaseModel
 
-
-class I_FGSM(BaseModel):
-    def __init__(self, model, epsilon=0.2, alpha=0.01, iters=15, cuda=True):
+class I_FGSM:
+    def __init__(self, model, device: str | torch.device = "cpu", epsilon=0.2, alpha=0.01, iters=15, is_targeted=False):
         """
         I-FGSM
 
@@ -14,41 +12,39 @@ class I_FGSM(BaseModel):
         :param model:
         :param epsilon:   Disturbance amplitude (maximum disturbance limit)
         :param iters:     The number of iterations
-        :param cuda:      Whether to start CUDA
+        :param device:      Device for the model
         """
-        super().__init__(model=model, cuda=cuda)
+        self.model = model.to(device)
+        self.is_targeted = is_targeted
 
-        self.criterion = torch.nn.CrossEntropyLoss().to(self.device)
+        self.criterion = torch.nn.CrossEntropyLoss().to(device)
         self.epsilon = epsilon
         self.alpha = alpha
         self.iters = iters
 
-    def attack(self, image, target, is_targeted=False):
+    def attack(self, image, target):
         """
         I-FGSM
-        :param image:  Tensors that need to be processed
-        :param target: Correct tag value
-        :param is_targeted: Correct tag value
+        :param image:  Tensor (batch, channels, height, width) in [0, 1],
+                       on the model device
+        :param target: Tensor of shape (batch, classes) on the image device;
+                       each row selects a class by argmax
         :return:       Adversarial sample generated
         """
-        pert_image = image.clone().detach().requires_grad_(True)
+        original = image.clone().detach()
+        pert_image = original.clone()
+        target = target.argmax(dim=1)
 
         with torch.enable_grad():
-            # Iterate
             for _ in range(self.iters):
-                pert_image = pert_image.clone().detach().requires_grad_(True)
-                # Forward propagation
+                pert_image = pert_image.detach().requires_grad_(True)
                 output = self.model(pert_image)
-                self.model.zero_grad()
-                # Calculate the loss
-                if is_targeted:
-                    loss = -self.criterion(output, target)
-                else:
-                    loss = self.criterion(output, target)
-                loss.backward()
-                # Gradient Rise # Utilize gradient symbols to perturb while limiting the size of the perturbation
-                delta = torch.clamp(self.alpha * pert_image.grad.sign(), min=-self.epsilon, max=self.epsilon)
-                # Make sure the perturbed image is still a valid input (in the range of [0, 1])
-                pert_image = torch.clamp(pert_image + delta, 0, 1)
+                loss = self.criterion(output, target)
+                if self.is_targeted:
+                    loss = -loss
+                grad = torch.autograd.grad(loss, pert_image)[0]
+                pert_image = pert_image.detach() + self.alpha * grad.sign()
+                delta = torch.clamp(pert_image - original, min=-self.epsilon, max=self.epsilon)
+                pert_image = torch.clamp(original + delta, 0, 1)
 
         return pert_image.detach()

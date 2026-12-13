@@ -1,11 +1,9 @@
 # @Description:
 import torch
 
-from .base import BaseModel
 
-
-class MI_FGSM(BaseModel):
-    def __init__(self, model, epsilon=0.03, alpha=0.01, decay=0.5, iters=10, cuda=True):
+class MI_FGSM:
+    def __init__(self, model, device: str | torch.device = "cpu", epsilon=0.03, alpha=0.01, decay=0.5, iters=10, is_targeted=False):
         """
         MI_FGSM
 
@@ -13,48 +11,45 @@ class MI_FGSM(BaseModel):
 
         https://github.com/Jeffkang-94/pytorch-adversarial-attack/blob/master/attack/mifgsm.py
         :param model:
-        :param decay: 衰减因子
-        :param iters: 迭代次数
-        :param cuda: 是否启动cuda
+        :param decay: Decay factor
+        :param iters: Number of iterations
+        :param device: Device for the model
         """
-        super().__init__(model=model, cuda=cuda)
+        self.model = model.to(device)
+        self.is_targeted = is_targeted
 
-        self.criterion = torch.nn.CrossEntropyLoss().to(self.device)
+        self.criterion = torch.nn.CrossEntropyLoss().to(device)
         self.epsilon = epsilon
         self.alpha = alpha
         self.decay = decay
         self.iters = iters
 
-    def attack(self, image, target, is_targeted=False):
+    def attack(self, image, target):
         """
         MI-FGSM
-        :param image:
-        :param target: 正确标签
-        :param is_targeted:
-        :return:       生成的对抗样本
+        :param image:  Tensor (batch, channels, height, width) in [0, 1],
+                       on the model device
+        :param target: Tensor of shape (batch, classes) on the image device;
+                       each row selects a class by argmax
+        :return:       Generated adversarial samples
         """
-        image = image.clone().detach().requires_grad_(True)
-        pert_image = image.clone().detach().requires_grad_(True)
-        # Generate spoofed labels
-        momentum = torch.zeros_like(pert_image).requires_grad_(True)
+        original = image.clone().detach()
+        pert_image = original.clone()
+        target = target.argmax(dim=1)
+        momentum = torch.zeros_like(original)
         with torch.enable_grad():
             for _ in range(self.iters):
-                # Forward propagation
+                pert_image = pert_image.detach().requires_grad_(True)
                 output = self.model(pert_image)
-                # Calculate the loss
-                if is_targeted:
-                    loss = -self.criterion(output, target)
-                else:
-                    loss = self.criterion(output, target)
-                loss.backward()
-                # Generate adversarial perturbations # Use momentum to update perturbations # Gradient normalization
-                grad = pert_image.grad.detach()
-                grad = grad / torch.mean(torch.abs(grad), dim=(1, 2, 3), keepdim=True)
-                grad = grad + momentum * self.decay
-                momentum = grad
-                # Make sure that the perturbed image is still a valid input (within the range of [0, 1])
-                pert_image = pert_image.detach() + self.alpha * grad.sign()
-                delta = torch.clamp(pert_image - image, min=-self.epsilon, max=self.epsilon)
-                pert_image = torch.clamp(image + delta, min=0, max=1).detach().requires_grad_(True)
+                loss = self.criterion(output, target)
+                if self.is_targeted:
+                    loss = -loss
+                grad = torch.autograd.grad(loss, pert_image)[0]
+                grad_norm = grad.abs().mean(dim=(1, 2, 3), keepdim=True)
+                grad_norm = torch.where(grad_norm == 0, torch.ones_like(grad_norm), grad_norm)
+                momentum = self.decay * momentum + grad / grad_norm
+                pert_image = pert_image.detach() + self.alpha * momentum.sign()
+                delta = torch.clamp(pert_image - original, min=-self.epsilon, max=self.epsilon)
+                pert_image = torch.clamp(original + delta, min=0, max=1)
 
         return pert_image.detach()

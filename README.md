@@ -73,6 +73,19 @@ cd Adversarial-Attack-Generation-Techniques
 pip install -r requirements.txt
 ```
 
+## Attack inputs
+
+Set the classifier to evaluation mode before attacking. Images should be tensors of
+shape `(batch, channels, height, width)` with values in `[0, 1]`. Targets should be
+class vectors of shape `(batch, classes)`; for CIFAR-10 labels, use
+`torch.nn.functional.one_hot(labels, num_classes=10)`. The class in each row is
+selected with `argmax`.
+
+The constructor moves the model to the specified `device`; images and targets
+must already be on that device. DeepFool and UPSET ignore the target. One-Pixel
+evaluates candidates in batches, so predictions must be independent of other
+images in the batch.
+
 ## Train the recognition model
 
 ```shell

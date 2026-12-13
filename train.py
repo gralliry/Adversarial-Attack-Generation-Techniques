@@ -9,7 +9,7 @@ from torchvision import transforms
 from torchvision.datasets import CIFAR10
 from tqdm import tqdm
 
-from models import IndentifyModel
+from models import DefaultModel
 
 parser = argparse.ArgumentParser()
 
@@ -29,13 +29,12 @@ def main():
         transforms.ColorJitter(brightness=0.2, contrast=0.2),  # 颜色抖动
         transforms.ToTensor(),
     ])
-
     transform_test = transforms.Compose([
         transforms.ToTensor(),
     ])
+
     # DataSet
     train_datasets = CIFAR10("./datasets", train=True, transform=transform_train)
-
     test_datasets = CIFAR10("./datasets", train=False, transform=transform_test)
 
     # DataLoader
@@ -47,11 +46,10 @@ def main():
     print("Using device:", device)
 
     # Loss function
-    loss_fn = torch.nn.CrossEntropyLoss().to(device)
+    criterion = torch.nn.CrossEntropyLoss().to(device)
 
     # Recognition model (original model)
-    model = IndentifyModel()
-    model = model.to(device)
+    model = DefaultModel().to(device)
 
     if args.path != "":
         # Here you can load the already trained model parameter file to continue training
@@ -84,7 +82,7 @@ def main():
             optimizer.zero_grad()
 
             output = model(imgs)
-            loss = loss_fn(output, targets)
+            loss = criterion(output, targets)
 
             loss.backward()
             optimizer.step()
@@ -103,7 +101,7 @@ def main():
 
             output = model(imgs)
 
-            loss = loss_fn(output, targets)
+            loss = criterion(output, targets)
 
             test_num += imgs.size(0)
             test_loss += loss.item()

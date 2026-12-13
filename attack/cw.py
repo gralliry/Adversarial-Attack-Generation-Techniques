@@ -1,11 +1,9 @@
 # @Description:
 import torch
 
-from .base import BaseModel
 
-
-class CW(BaseModel):
-    def __init__(self, model, cuda=True, c=1, kappa=1, steps=50, lr=0.1):
+class CW:
+    def __init__(self, model, device: str | torch.device = "cpu", c=1, kappa=1, steps=50, lr=0.1, is_targeted=True):
         """
         C&W attack
 
@@ -18,77 +16,70 @@ class CW(BaseModel):
         :param c:
         :param kappa:
         :param lr:
-        :param cuda:      Whether to start CUDA
+        :param device:      Device for the model
         """
-        super().__init__(model=model, cuda=cuda)
+        self.model = model.to(device)
+        self.is_targeted = is_targeted
         self.c = c
         self.kappa = kappa
         self.steps = steps
         self.lr = lr
 
-    def attack(self, image, target, is_targeted=True):
-        assert image.size(0) == 1, ValueError("Only data with batch_size = 1 will be accepted")
+    def attack(self, image, target):
+        """Return the lowest-L2 candidate satisfying the requested margin.
 
-        image = image.clone().detach().requires_grad_(True)
-        # 0, 1 -> -1, 1 -> -inf, inf
-        w = self.atanh(torch.clamp(image * 2 - 1, min=-1, max=1)).detach().requires_grad_(True)
+        Images are in [0, 1], and the largest value in each target row
+        selects the class. Model, image and target must share a device.
+        There is no hard L2 or L-infinity budget; each sample falls back
+        to its original image if no candidate meets kappa.
+        """
+        image = image.detach()
+        target = target.argmax(dim=1)
 
-        best_adv_images = image.clone().detach()
-        best_l2 = 1e10 * torch.ones((len(image),)).to(self.device)
-        dim = len(image.shape)
+        with torch.no_grad():
+            initial_outputs = self.model(image)
 
-        mse_loss = torch.nn.MSELoss(reduction="none")
+            initial_margin = self._margin(initial_outputs, target)
+            initial_pred = initial_outputs.argmax(dim=1)
+            initial_success = (initial_pred == target) if self.is_targeted else (initial_pred != target)
+            initial_success &= initial_margin >= self.kappa
+            best_l2 = torch.full_like(initial_margin, float("inf"))
+            best_l2[initial_success] = 0
 
+        best_adv_images = image.clone()
+        eps = torch.finfo(image.dtype).eps
+        w = self.atanh((image * 2 - 1).clamp(min=-1 + eps, max=1 - eps)).detach().requires_grad_(True)
         optimizer = torch.optim.Adam([w], lr=self.lr)
 
-        # Start iterating
         with torch.enable_grad():
-            for step in range(self.steps):
-                # Get adversarial images
+            for step in range(self.steps + 1):
                 adv_images = self.tanh_space(w)
-
-                # Calculate loss
-                current_l2 = mse_loss(adv_images, image).sum(dim=[1, 2, 3])
-                l2_loss = current_l2.sum()
-
+                current_l2 = (adv_images - image).flatten(start_dim=1).square().sum(dim=1)
                 outputs = self.model(adv_images)
+                margin = self._margin(outputs, target)
 
-                one_hot_labels = torch.eye(outputs.shape[1]).to(self.device)[target]
-                # (0,0,...,1,...,0)
-                # find the max logit other than the target class
-                other = torch.max((1 - one_hot_labels) * outputs, dim=1)[0]
-                # get the target class's logit
-                real = torch.max(one_hot_labels * outputs, dim=1)[0]
+                with torch.no_grad():
+                    prediction = outputs.argmax(dim=1)
+                    success = (prediction == target) if self.is_targeted else (prediction != target)
+                    success &= margin >= self.kappa
+                    improved = success & (current_l2 < best_l2)
+                    best_l2 = torch.where(improved, current_l2, best_l2)
+                    mask = improved.view(-1, *([1] * (image.ndim - 1)))
+                    best_adv_images = torch.where(mask, adv_images, best_adv_images)
 
-                if is_targeted:
-                    f_loss = torch.clamp((other - real), min=-self.kappa)
-                else:
-                    f_loss = torch.clamp((real - other), min=-self.kappa)
-
-                cost = l2_loss + self.c * f_loss
-
-                optimizer.zero_grad()
-                cost.backward()
+                if step == self.steps:
+                    break
+                loss = current_l2.sum() + self.c * torch.clamp(-margin, min=-self.kappa).sum()
+                optimizer.zero_grad(set_to_none=True)
+                w.grad = torch.autograd.grad(loss, w)[0]
                 optimizer.step()
 
-                # Update adversarial images
-                pre = torch.argmax(outputs.detach(), 1)
-                if is_targeted:
-                    # We want to let pre == target_labels in a targeted attack
-                    condition = (pre == target).float()
-                else:
-                    # If the attack is not targeted we simply make these two values unequal
-                    condition = (pre != target).float()
-
-                # Filter out images that get either correct predictions or non-decreasing loss,
-                # i.e., only images that are both misclassified and loss-decreasing are left
-                mask = condition * (best_l2 > current_l2.detach())
-                best_l2 = mask * current_l2.detach() + (1 - mask) * best_l2
-
-                mask = mask.view([-1] + [1] * (dim - 1))
-                best_adv_images = mask * adv_images.detach() + (1 - mask) * best_adv_images
-
         return best_adv_images.detach()
+
+    def _margin(self, outputs, target):
+        real = outputs.gather(1, target[:, None]).squeeze(1)
+        other = outputs.scatter(1, target[:, None], -torch.inf).max(dim=1).values
+        return real - other if self.is_targeted else other - real
 
     @staticmethod
     def tanh_space(x):

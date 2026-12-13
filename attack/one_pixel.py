@@ -1,13 +1,11 @@
 # @Description:
 import numpy as np
 import torch
-from torch.functional import F
-
-from .base import BaseModel
+import torch.nn.functional as F
 
 
-class ONE_PIXEL(BaseModel):
-    def __init__(self, model, pixels_size=40, iters=15, cr=0.75, factor=0.5, pixels_changed=1, cuda=True):
+class ONE_PIXEL:
+    def __init__(self, model, device: str | torch.device = "cpu", pixels_size=40, iters=15, cr=0.75, factor=0.5, pixels_changed=1, is_targeted=False):
         """
         ONE_PIXEL
 
@@ -16,15 +14,16 @@ class ONE_PIXEL(BaseModel):
         https://github.com/DebangLi/one-pixel-attack-pytorch
 
         https://github.com/Hyperparticle/one-pixel-attack-keras
-        :param model: 模型
-        :param iters: 迭代次数
-        :param pixels_size: 预选的像素数量/种群个数
-        :param cr: 交叉重组概率
-        :param factor: 缩放因子 N = a + F*(b-c)，产生变异个体
-        :param pixels_changed: 改变的像素数量
-        :param cuda: 是否启动cuda
+        :param model: Model
+        :param iters: Number of iterations
+        :param pixels_size: Population size (at least 3 when iters > 0)
+        :param cr: Probability of inheriting each gene from the crossover partner
+        :param factor: Mutation scaling factor in N = child + F*(b-c)
+        :param pixels_changed: Number of pixels to change
+        :param device: Device for the model
         """
-        super().__init__(model=model, cuda=cuda)
+        self.model = model.to(device)
+        self.is_targeted = is_targeted
 
         self.pixels_size = pixels_size
         self.iters = iters
@@ -32,90 +31,153 @@ class ONE_PIXEL(BaseModel):
         self.factor = factor
         self.pixels_changed = pixels_changed
 
+    def _initial_population(self, channels):
+        """Each candidate contains coordinates and colors for all changed pixels."""
+        coordinates = np.random.uniform(0.0, 1.0, size=(self.pixels_size, self.pixels_changed, 2))
+        values = np.random.normal(0.5, 0.5, size=(self.pixels_size, self.pixels_changed, channels))
+        return np.concatenate((coordinates, np.clip(values, 0, 1)), axis=2).reshape(self.pixels_size, -1)
+
+    def _perturb_batch(self, image, vs):
+        channels, height, width = image.shape[1:]
+        genes = torch.as_tensor(vs, dtype=image.dtype, device=image.device)
+        genes = genes.reshape(len(vs), self.pixels_changed, channels + 2)
+        # Mutation may produce a coordinate of exactly 1.
+        rows = (genes[:, :, 0] * height).long().clamp(max=height - 1)
+        columns = (genes[:, :, 1] * width).long().clamp(max=width - 1)
+        perturbed = image.expand(len(vs), -1, -1, -1).clone()
+        batch = torch.arange(len(vs), device=image.device)
+        # Assign one slot at a time so repeated coordinates have a deterministic last value.
+        for pixel in range(self.pixels_changed):
+            perturbed[batch, :, rows[:, pixel], columns[:, pixel]] = genes[:, pixel, 2:]
+        return perturbed
+
     @torch.no_grad()
     def perturb(self, image, vi):
-        # image [1, c, h, w]
-        pert_image = image.clone().detach()
-        # print(pert_image.shape, vi.shape)
-        # 根据个体生成 新的 对抗样本
-        pert_image[0, :, int(vi[0] * image.shape[2]), int(vi[1] * image.shape[3])] = torch.from_numpy(vi[2:5]).to(
-            self.device)
-        return pert_image
+        return self._perturb_batch(image, np.asarray(vi).reshape(1, -1))
+
+    def _logits(self, image):
+        logits = self.model(image)
+        if logits.dtype in (torch.float16, torch.bfloat16):
+            logits = logits.float()
+        return logits
+
+    @torch.no_grad()
+    def _evaluate_population(self, vs, image, label):
+        """Return label log probabilities and prediction-based success flags."""
+        label = label.reshape(-1)
+        scores, successes = [], []
+        for start in range(0, len(vs), 128):
+            perturbed = self._perturb_batch(image, vs[start:start + 128])
+            logits = self._logits(perturbed)
+            # Preserve score differences when the label probability is close to one.
+            label_indices = label.expand(logits.size(0), 1)
+            label_logits = logits.gather(1, label_indices).squeeze(1)
+            other_logits = logits.scatter(1, label_indices, -torch.inf)
+            scores.append(-F.softplus(other_logits.logsumexp(dim=1) - label_logits))
+            matches = logits.argmax(dim=1).eq(label)
+            successes.append(matches if self.is_targeted else ~matches)
+        return torch.cat(scores).cpu().numpy(), torch.cat(successes).cpu().numpy()
 
     def evaluate(self, vs: np.ndarray, img, label) -> np.ndarray:
-        # 所有像素点种群的个体的适应度
-        fitnesses = []
-        # 遍历每个像素的种群
-        for index in range(self.pixels_size):
-            # 生成 新的 对抗样本
-            pert_image = self.perturb(img, vs[index])
-            # 获取适应度
-            fitness = self.fitness(pert_image, label)
-            fitnesses.append(fitness)
-        return np.array(fitnesses)
+        return np.exp(self._evaluate_population(vs, img, label)[0])
 
     @torch.no_grad()
     def fitness(self, image, label):
-        # 获取新图像的输出
-        output = self.model(image).squeeze()
-        # 概率归一化 # F.softmax归一化的概率差距太大，容易造成遗漏
-        softmax = F.sigmoid(output)
-        return softmax[label[0]].item()
+        probabilities = self._logits(image).softmax(dim=1)
+        return probabilities.gather(1, label.reshape(1, 1)).item()
 
-    def evolve(self, vs):
-        """
-        演化，在演化的过程，由于不同像素不同的RGB的改变都会影响loss
-        在演化时，必须针对属于该像素的群体演化，不能使用其他像素的群体进行演化
-        需要为每个被选中的像素点创建群体，并在属于该橡素点的群体中进行演化
-        :param vs:
-        :return:
-        """
-        vs = vs.copy()
-        # 遍历每个像素的种群
-        for index in range(vs.shape[0]):
-            # 从当前候选解中随机选择3个不同的解
-            x1, x2, x3 = vs[np.random.choice(self.pixels_size, 3, replace=False)]
-            # 差分操作，生成新的解
-            next_v = x1 + self.factor * (x2 - x3)
-            # 处理越界值
-            next_v = np.clip(next_v, 0, 1)
-            # 选择性遗传，概率为 cr
-            choose = np.random.choice((True, False), size=5, p=(self.cr, 1 - self.cr))
-            vs[index][choose] = next_v[choose]
-        return vs
+    def select_parents(self, scores):
+        """Select two different parents per child using roulette-wheel selection."""
+        scores = scores.astype(np.float64)
+        if self.is_targeted:
+            fitness = np.exp(scores - scores.max())
+        else:
+            fitness = -np.expm1(scores)
 
-    def attack(self, image, target, is_targeted=False):
-        assert image.size(0) == 1, ValueError("只接受 batch_size = 1 的数据")
-        image = image.clone().detach().requires_grad_(True)
-        # 使用均匀分布 X~U(0,31) Y~U(0,31) 来生成 X, Y
-        x_y = np.random.uniform(0.0, 1.0, size=(self.pixels_size, 2))
-        # 生成RGB值（方法1：直接生成0-255范围）
-        rgb = np.random.normal(loc=0.5, scale=0.5, size=(self.pixels_size, 3))
-        rgb = np.clip(rgb, 0, 1)
+        max_fitness = fitness.max()
+        if max_fitness == 0:
+            probabilities = np.full(len(scores), 1 / len(scores))
+        else:
+            # Keep every individual eligible as a second parent.
+            weights = np.maximum(fitness / max_fitness, np.finfo(np.float64).tiny)
+            probabilities = weights / weights.sum()
+        return np.array([
+            np.random.choice(len(scores), 2, replace=False, p=probabilities)
+            for _ in range(len(scores))
+        ])
 
-        vs = np.hstack((x_y, rgb))
-        # 评估每个候选解的适应度
-        fitness = self.evaluate(vs, image, target)
-        # 迭代过程
+    def crossover(self, population, parents):
+        """Mix each selected pair using binomial crossover."""
+        population_size, dimensions = population.shape
+        indices = np.arange(population_size)
+        first = population[parents[:, 0]]
+        second = population[parents[:, 1]]
+        mask = np.random.random(population.shape) < self.cr
+        # Every child inherits at least one gene from its second parent.
+        mask[indices, np.random.randint(dimensions, size=population_size)] = True
+        return np.where(mask, second, first)
+
+    def mutate(self, children, population, first_parents):
+        """Add a scaled difference between two individuals to each child."""
+        indices = np.arange(len(population))
+        donors = np.array([
+            np.random.choice(indices[indices != parent], 2, replace=False)
+            for parent in first_parents
+        ])
+        first = population[donors[:, 0]]
+        second = population[donors[:, 1]]
+        return np.clip(children + self.factor * (first - second), 0, 1)
+
+    def evolve(self, population, scores):
+        """Select parents, cross them, and mutate the resulting children."""
+        # 3. Select parents according to fitness.
+        parents = self.select_parents(scores)
+
+        # 4. Cross each pair of parents.
+        children = self.crossover(population, parents)
+
+        # 5. Mutate the children using differences from the original population.
+        return self.mutate(children, population, parents[:, 0])
+
+    def select(self, population, scores, trials, trial_scores):
+        """Keep the better candidate from each population-trial pair."""
+        improved = (trial_scores > scores) if self.is_targeted else (trial_scores < scores)
+        population[improved] = trials[improved]
+        scores[improved] = trial_scores[improved]
+        return population, scores
+
+    def _best_index(self, fitness, success=None):
+        indices = np.flatnonzero(success) if success is not None else np.arange(len(fitness))
+        best = np.argmax(fitness[indices]) if self.is_targeted else np.argmin(fitness[indices])
+        return indices[best]
+
+    @torch.no_grad()
+    def attack(self, image, target):
+        labels = target.argmax(dim=1)
+        result = torch.empty_like(image)
+        for index in range(image.size(0)):
+            result[index:index + 1] = self._attack_single(image[index:index + 1], labels[index:index + 1])
+        return result
+
+    def _attack_single(self, image, target):
+        # 1. Initialize the population.
+        population = self._initial_population(image.shape[1])
+
+        # 2. Evaluate the initial population and stop if an attack succeeds.
+        scores, success = self._evaluate_population(population, image, target)
+        if success.any():
+            return self.perturb(image, population[self._best_index(scores, success)])
+
         for _ in range(self.iters):
-            # 生成新的候选解
-            new_vs = self.evolve(vs)
-            # 计算 新 的 适应度
-            new_fitness = self.evaluate(vs, image, target)
-            # 根据是否有目标攻击，选择更高或更低 的 适应度来更新种群
-            successors = (new_fitness > fitness) if is_targeted else (new_fitness < fitness)
-            vs[successors] = new_vs[successors]
-            fitness[successors] = new_fitness[successors]
+            # 3-5. Select parents, cross them, and mutate the children.
+            trials = self.evolve(population, scores)
 
-            # 如果适应度满足过大(有目标)/过小(无目标)，可看作攻击成功，直接退出迭代
-            if (is_targeted and np.max(fitness) > 0.5) or (not is_targeted and np.min(fitness) < 0.05):
-                break
+            # 6. Evaluate trials and stop if an attack succeeds.
+            trial_scores, success = self._evaluate_population(trials, image, target)
+            if success.any():
+                return self.perturb(image, trials[self._best_index(trial_scores, success)])
 
-        # 对根据适应度对种群及个体进行排序
-        # 从大到小  # 从小到大
-        indexarr = np.argsort(fitness)[::-1] if is_targeted else np.argsort(fitness)
-        # 根据d最好 的 适应度 进行选择并叠加在原样本中生成对抗样本
-        perturb_img = image
-        for index in range(min(self.pixels_size, self.pixels_changed)):
-            perturb_img = self.perturb(perturb_img, vs[indexarr[index]])
-        return perturb_img
+            # 7. Select the next generation and repeat until the iteration limit.
+            population, scores = self.select(population, scores, trials, trial_scores)
+
+        return self.perturb(image, population[self._best_index(scores)])

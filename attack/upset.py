@@ -3,8 +3,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .base import BaseModel
-
 
 class BasicBlock(nn.Module):
     def __init__(self, planes):
@@ -19,8 +17,7 @@ class BasicBlock(nn.Module):
         )
 
     def forward(self, x):
-        x = x + self.layer(x)
-        return F.relu(x)
+        return F.relu(x + self.layer(x))
 
 
 class ResidualModel(nn.Module):
@@ -47,31 +44,23 @@ class ResidualModel(nn.Module):
         out = self.layer3(out)
         out = self.layer4(out)
         out = self.final(out)
-        # return ((torch.sigmoid(out) - 0.5) * 2
         return out
 
 
-class UPSET(BaseModel):
-    def __init__(self, model, residual_model, cuda=True):
+class UPSET:
+    def __init__(self, model, residual_model, device: str | torch.device = "cpu"):
         """
         UPSET
         https://arxiv.org/abs/1707.01159
-        :param model: Perturbation generation model. Perturbation generating model, not an identification model
-        :param cuda:  Whether to use CUDA
+        :param model: Classifier
+        :param residual_model: Perturbation generator
+        :param device: Device for the models
         """
-        super().__init__(model=model, cuda=cuda)
-        self.residual_model = residual_model
+        self.model = model.to(device)
 
-    def attack(self, image, target, is_targeted=False):
-        """
-        :param image:
-        :param target: useless, leave it alone
-        :param is_targeted: useless, leave it alone
-        """
-        image = image.clone().detach().requires_grad_(True)
-        # Superimpose perturbations to the original sample
-        # Output perturbations
-        pert_image = image + self.residual_model(image)
-        # Limitations
-        pert_image = torch.clamp(pert_image, 0, 1)
-        return pert_image.detach()
+        self.residual_model = residual_model.to(device)
+
+    @torch.no_grad()
+    def attack(self, image, target):
+        """Add the generated perturbation; target is unused."""
+        return (image + self.residual_model(image)).clamp(0, 1)

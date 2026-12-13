@@ -9,7 +9,7 @@ from torchvision.datasets import CIFAR10
 from tqdm import tqdm
 
 from attack.upset import ResidualModel
-from models import IndentifyModel
+from models import DefaultModel
 
 parser = argparse.ArgumentParser()
 
@@ -26,13 +26,8 @@ args = parser.parse_args()
 
 # CUDA_LAUNCH_BLOCKING=1 TORCH_USE_CUDA_DSA=1 python train_residual_model.py -pim parameter/ResNet18/0.pth -t -1
 def criterion(epsilon, output, target, is_targeted):
-    loss1 = torch.nn.functional.cross_entropy(output, target)
-    if not is_targeted:
-        loss1 = -loss1
-    loss1 = 50 - 10 * loss1
-    loss2 = 0.001 * torch.mean(torch.abs(epsilon))
-    loss = loss1 + loss2
-    return loss
+    classification_loss = torch.nn.functional.cross_entropy(output, target)
+    return 50 + (10 if is_targeted else -10) * classification_loss + 0.001 * epsilon.abs().mean()
 
 
 def main():
@@ -60,9 +55,10 @@ def main():
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
     # -------------------Load the recognition model here-------------------
-    right_model = IndentifyModel().to(device)
+    right_model = DefaultModel().to(device)
     right_model.load_state_dict(torch.load(args.path_indentify_model, weights_only=True, map_location=device))
-    right_model.train()
+    right_model.eval()
+    right_model.requires_grad_(False)
 
     # -------------------Load the UPSET interference model here-------------------
     residual_model = ResidualModel().to(device)
@@ -74,13 +70,12 @@ def main():
 
     pardir = f"./parameter/UPSET/{args.target}"
     os.makedirs(pardir, exist_ok=True)
-    #
     for epoch in range(1, args.epoch + 1):
         residual_model.train()
         for images, target in tqdm(train_dataloader, desc=f"Train:{epoch}/{args.epoch}"):
             images = images.to(device)
             if is_targeted:
-                attack_target = torch.tensor([args.target for _ in range(images.size(0))], dtype=torch.long).to(device)
+                attack_target = torch.full_like(target, args.target, device=device)
             else:
                 attack_target = target.to(device)
 
@@ -95,35 +90,56 @@ def main():
             loss.backward()
             optimizer.step()
 
-        # Recording accuracy
+        # Keep the all-sample count used in checkpoint filenames.
         accuracy = 0
+        eligible_successes = 0
+        eligible_num = 0
         total_loss = 0
         total_num = 0
         residual_model.eval()
-        for images, target in tqdm(test_dataloader, desc=f"Eval :{epoch}/{args.epoch}"):
-            images = images.to(device)
-            epsilon = residual_model(images)
+        with torch.no_grad():
+            for images, target in tqdm(test_dataloader, desc=f"Eval :{epoch}/{args.epoch}"):
+                images = images.to(device)
+                target = target.to(device)
+                clean_prediction = right_model(images).argmax(1)
+                epsilon = residual_model(images)
 
-            attack_images = torch.clamp(epsilon + images, 0, 1)
-            attack_output = right_model(attack_images)
+                attack_images = torch.clamp(epsilon + images, 0, 1)
+                attack_output = right_model(attack_images)
 
-            if is_targeted:
-                attack_target = torch.tensor([args.target for _ in range(images.size(0))], dtype=torch.long).to(device)
-                accuracy += attack_target.eq(attack_output.argmax(1)).sum().item()
-            else:
-                attack_target = target.to(device)
-                accuracy += attack_target.ne(attack_output.argmax(1)).sum().item()
+                attack_prediction = attack_output.argmax(1)
+                eligible = clean_prediction.eq(target)
+                if is_targeted:
+                    attack_target = torch.full_like(target, args.target)
+                    success = attack_prediction.eq(attack_target)
+                    eligible &= target.ne(attack_target)
+                else:
+                    attack_target = target
+                    success = attack_prediction.ne(target)
 
-            loss = criterion(epsilon, attack_output, attack_target, is_targeted)
-            total_loss += loss.item()
-            total_num += images.size(0)
+                accuracy += success.sum().item()
+                eligible_successes += (success & eligible).sum().item()
+                eligible_num += eligible.sum().item()
+                loss = criterion(epsilon, attack_output, attack_target, is_targeted)
+                total_loss += loss.item() * images.size(0)
+                total_num += images.size(0)
 
         scheduler.step()
 
-        torch.save(residual_model.state_dict(), f"{pardir}/{accuracy / total_num:.7f}-{epoch}.pth")
+        if total_num:
+            torch.save(residual_model.state_dict(), f"{pardir}/{accuracy / total_num:.7f}-{epoch}.pth")
+            all_sample_rate = str(accuracy / total_num)
+            average_loss = str(total_loss / total_num)
+        else:
+            all_sample_rate = average_loss = "N/A"
+            print("No evaluation samples; checkpoint not saved.")
 
-        print(f"Identify Error Rate after Attack: {accuracy / total_num}")
-        print(f"Test loss: {total_loss / total_num}")
+        rate_name = "Targeted target hit rate" if is_targeted else "Untargeted error rate"
+        print(f"{rate_name} (all evaluated samples): {all_sample_rate} ({accuracy}/{total_num})")
+        success_rate = str(eligible_successes / eligible_num) if eligible_num else "N/A"
+        eligible_description = "clean correct, true label != target" if is_targeted else "clean correct"
+        print(f"Attack success rate ({eligible_description}): {success_rate} ({eligible_successes}/{eligible_num})")
+        print(f"Test loss: {average_loss}")
 
 
 if __name__ == "__main__":
