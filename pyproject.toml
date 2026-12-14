@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adversarial-attack-generation-techniques"
+version = "0.1.0"
+description = "Adversarial attack generation techniques based on PyTorch"
+readme = "README.md"
+requires-python = ">=3.10,<3.11"
+dependencies = [
+    "torch==2.1.0+cu118",
+    "torchvision==0.16.0+cu118",
+    "tqdm==4.66.1",
+    "timm==1.0.32",
+    "numpy==1.26.4",
+    "matplotlib==3.10.9",
+    "tensorboard==2.21.0",
+]
+
+[tool.setuptools]
+packages = ["attack", "contrast"]
+py-modules = ["classifier", "dataset", "train"]
+
+[tool.uv]
+environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+# PyTorch 2.1's Windows wheel omits Triton, while the Linux wheel requires it.
+# Declare a platform marker so uv can resolve both wheels in one lockfile.
+[[tool.uv.dependency-metadata]]
+name = "torch"
+version = "2.1.0+cu118"
+requires-dist = [
+    "filelock",
+    "typing-extensions",
+    "sympy",
+    "networkx",
+    "jinja2",
+    "fsspec",
+    "triton==2.1.0; sys_platform == 'linux'",
+    "opt-einsum>=3.3; extra == 'opt-einsum'",
+]
+provides-extras = ["opt-einsum"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu118" }
+torchvision = { index = "pytorch-cu118" }
+
+[[tool.uv.index]]
+name = "pytorch-cu118"
+url = "https://download.pytorch.org/whl/cu118"
+explicit = true

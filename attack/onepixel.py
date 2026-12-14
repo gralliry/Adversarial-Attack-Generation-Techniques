@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 
 
-class ONE_PIXEL:
+class ONEPIXEL:
     def __init__(self, model, device: str | torch.device = "cpu", pixels_size=40, iters=15, cr=0.75, factor=0.5, pixels_changed=1, is_targeted=False):
         """
         ONE_PIXEL
@@ -130,13 +130,8 @@ class ONE_PIXEL:
 
     def evolve(self, population, scores):
         """Select parents, cross them, and mutate the resulting children."""
-        # 3. Select parents according to fitness.
         parents = self.select_parents(scores)
-
-        # 4. Cross each pair of parents.
         children = self.crossover(population, parents)
-
-        # 5. Mutate the children using differences from the original population.
         return self.mutate(children, population, parents[:, 0])
 
     def select(self, population, scores, trials, trial_scores):
@@ -153,10 +148,9 @@ class ONE_PIXEL:
 
     @torch.no_grad()
     def attack(self, image, target):
-        labels = target.argmax(dim=1)
         result = torch.empty_like(image)
         for index in range(image.size(0)):
-            result[index:index + 1] = self._attack_single(image[index:index + 1], labels[index:index + 1])
+            result[index:index + 1] = self._attack_single(image[index:index + 1], target[index:index + 1])
         return result
 
     def _attack_single(self, image, target):

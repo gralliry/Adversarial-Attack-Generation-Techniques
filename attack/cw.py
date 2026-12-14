@@ -28,13 +28,12 @@ class CW:
     def attack(self, image, target):
         """Return the lowest-L2 candidate satisfying the requested margin.
 
-        Images are in [0, 1], and the largest value in each target row
-        selects the class. Model, image and target must share a device.
+        Images are in [0, 1], and target contains torch.long class indices
+        of shape (batch,). Model, image and target must share a device.
         There is no hard L2 or L-infinity budget; each sample falls back
         to its original image if no candidate meets kappa.
         """
         image = image.detach()
-        target = target.argmax(dim=1)
 
         with torch.no_grad():
             initial_outputs = self.model(image)
@@ -48,12 +47,12 @@ class CW:
 
         best_adv_images = image.clone()
         eps = torch.finfo(image.dtype).eps
-        w = self.atanh((image * 2 - 1).clamp(min=-1 + eps, max=1 - eps)).detach().requires_grad_(True)
+        w = torch.atanh((image * 2 - 1).clamp(min=-1 + eps, max=1 - eps)).detach().requires_grad_(True)
         optimizer = torch.optim.Adam([w], lr=self.lr)
 
         with torch.enable_grad():
             for step in range(self.steps + 1):
-                adv_images = self.tanh_space(w)
+                adv_images = (torch.tanh(w) + 1) / 2
                 current_l2 = (adv_images - image).flatten(start_dim=1).square().sum(dim=1)
                 outputs = self.model(adv_images)
                 margin = self._margin(outputs, target)
@@ -80,13 +79,3 @@ class CW:
         real = outputs.gather(1, target[:, None]).squeeze(1)
         other = outputs.scatter(1, target[:, None], -torch.inf).max(dim=1).values
         return real - other if self.is_targeted else other - real
-
-    @staticmethod
-    def tanh_space(x):
-        # -inf, inf -> 0, 1
-        return 1 / 2 * (torch.tanh(x) + 1)
-
-    @staticmethod
-    def atanh(x):
-        # -1, 1 -> -inf, inf
-        return 0.5 * torch.log((1 + x) / (1 - x))

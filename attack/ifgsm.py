@@ -3,7 +3,7 @@
 import torch
 
 
-class I_FGSM:
+class IFGSM:
     def __init__(self, model, device: str | torch.device = "cpu", epsilon=0.2, alpha=0.01, iters=15, is_targeted=False):
         """
         I-FGSM
@@ -27,19 +27,16 @@ class I_FGSM:
         I-FGSM
         :param image:  Tensor (batch, channels, height, width) in [0, 1],
                        on the model device
-        :param target: Tensor of shape (batch, classes) on the image device;
-                       each row selects a class by argmax
+        :param target: torch.long class indices of shape (batch,) on the image device
         :return:       Adversarial sample generated
         """
-        original = image.clone().detach()
+        original = image.detach()
         pert_image = original.clone()
-        target = target.argmax(dim=1)
 
         with torch.enable_grad():
             for _ in range(self.iters):
                 pert_image = pert_image.detach().requires_grad_(True)
-                output = self.model(pert_image)
-                loss = self.criterion(output, target)
+                loss = self.criterion(self.model(pert_image), target)
                 if self.is_targeted:
                     loss = -loss
                 grad = torch.autograd.grad(loss, pert_image)[0]

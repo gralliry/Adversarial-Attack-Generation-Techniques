@@ -3,7 +3,7 @@ import torch
 from torch import optim
 
 
-class L_BFGS:
+class LBFGS:
     def __init__(self, model, device: str | torch.device = "cpu", epsilon=0.1, alpha=0.001, iters=30, lr=1.0, is_targeted=True):
         """
         L_BFGS
@@ -26,14 +26,13 @@ class L_BFGS:
     def attack(self, image, target):
         """Optimize within [0, 1] and an L-infinity ball around the input.
 
-        Target is a (batch, classes) tensor; each row's largest value
-        selects the desired class for a targeted attack, or the class whose
+        Target contains torch.long class indices of shape (batch,), specifying
+        the desired class for a targeted attack, or the class whose
         cross-entropy should increase for an untargeted attack. Images are
         in [0, 1]; model, image and target must share a device. Projection
         makes this an approximate bound-constrained L-BFGS method.
         """
         image = image.detach()
-        target = target.argmax(dim=1)
         if self.iters == 0 or self.epsilon == 0:
             return image.clone()
 

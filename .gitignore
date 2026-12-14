@@ -2,14 +2,19 @@ __pycache__/
 
 .idea/
 .vscode/
+.pi/
 
 venv/
+.venv/
+*.egg-info/
+build/
+dist/
 test/
 
 parameter/**/*.pth
 
 datasets/
-!datasets/download.py
+!datasets/*.py
 
 output/*
 !output/.gitkeep
@@ -17,4 +22,4 @@ output/*
 tensorboard/*
 !tensorboard/.gitkeep
 
-/attack/tests/*
+/tests/

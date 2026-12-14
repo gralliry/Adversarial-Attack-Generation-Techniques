@@ -45,8 +45,6 @@ class DeepFool:
                 x = x.detach().requires_grad_(True)
                 logits = self.model(x)
                 scores = logits.detach()
-                if not torch.isfinite(scores).all():
-                    break
                 current_class = scores[0].argmax().item()
                 if original_class is None:
                     original_class = current_class
@@ -63,14 +61,12 @@ class DeepFool:
                         difference, x, retain_graph=index < len(candidates) - 1
                     )[0]
                     norm = torch.linalg.vector_norm(w_k)
-                    if not torch.isfinite(norm) or norm <= 0:
+                    if norm == 0:
                         continue
                     distance = (scores[0, k] - scores[0, original_class]).abs() / norm
-                    if not torch.isfinite(distance) or (best is not None and distance >= best[0]):
+                    if best is not None and distance >= best[0]:
                         continue
                     candidate_r = r_tot + (distance + step) * (w_k / norm)
-                    if not torch.isfinite(candidate_r).all():
-                        continue
                     candidate_x = torch.clamp(original + (1 + self.overshoot) * candidate_r, 0, 1)
                     # Skip steps blocked entirely by the pixel bounds.
                     if torch.equal(candidate_x, x.detach()):

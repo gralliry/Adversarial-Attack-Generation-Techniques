@@ -6,40 +6,43 @@ import torch.optim
 from torch.utils.data.dataloader import DataLoader
 from torch.utils.tensorboard.writer import SummaryWriter
 from torchvision import transforms
-from torchvision.datasets import CIFAR10
 from tqdm import tqdm
 
-from models import DefaultModel
+from classifier import create_classifier
+from dataset import load_dataset
 
 parser = argparse.ArgumentParser()
 
 parser.add_argument("-e", "--epoch", default=200, type=int, help="Training times")
 parser.add_argument("-b", "--batch_size", default=1024, type=int, help="Batch size")
 parser.add_argument("-n", "--name", default="model", type=str, help="Name of model")
-parser.add_argument("-p", "--path", default="", type=str, help="Path of model")
+weights = parser.add_mutually_exclusive_group()
+weights.add_argument("-p", "--path", default="", type=str, help="Path to a timm model state_dict")
+weights.add_argument("--pretrained", action="store_true", help="Initialize with timm pretrained weights")
+parser.add_argument("--model", default="resnet18", help="timm model name")
+parser.add_argument("--dataset", default="cifar10", help="torchvision classification dataset name")
+parser.add_argument("--data-root", default="./datasets")
+parser.add_argument("--download", action="store_true", help="Download the dataset if supported")
 parser.add_argument("-lr", "--learning_rate", default=0.10, type=float, help="Learning rate")
 
 args = parser.parse_args()
 
 
-def main():
-    transform_train = transforms.Compose([
-        transforms.RandomCrop(32, padding=4),  # 随机裁剪+填充
-        transforms.RandomHorizontalFlip(),  # 水平翻转
-        transforms.ColorJitter(brightness=0.2, contrast=0.2),  # 颜色抖动
-        transforms.ToTensor(),
-    ])
-    transform_test = transforms.Compose([
-        transforms.ToTensor(),
-    ])
 
-    # DataSet
-    train_datasets = CIFAR10("./datasets", train=True, transform=transform_train)
-    test_datasets = CIFAR10("./datasets", train=False, transform=transform_test)
+def main():
+    train_datasets, test_datasets = load_dataset(args.dataset, args.data_root, download=args.download)
+    num_classes = len(train_datasets.classes)
+
+    assert train_datasets.transform is not None
+    train_datasets.transform = transforms.Compose([
+        train_datasets.transform,
+        transforms.RandomHorizontalFlip(),
+        transforms.ColorJitter(brightness=0.2, contrast=0.2),
+    ])
 
     # DataLoader
-    train_dataloader = DataLoader(train_datasets, batch_size=args.batch_size, shuffle=True, num_workers=14)
-    test_dataloader = DataLoader(test_datasets, batch_size=args.batch_size, shuffle=False, num_workers=14)
+    train_dataloader = DataLoader(train_datasets, batch_size=args.batch_size, shuffle=True, num_workers=0)
+    test_dataloader = DataLoader(test_datasets, batch_size=args.batch_size, shuffle=False, num_workers=0)
 
     # Device
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -49,11 +52,8 @@ def main():
     criterion = torch.nn.CrossEntropyLoss().to(device)
 
     # Recognition model (original model)
-    model = DefaultModel().to(device)
-
-    if args.path != "":
-        # Here you can load the already trained model parameter file to continue training
-        model.load_state_dict(torch.load(args.load, map_location=device, weights_only=True))
+    model = create_classifier(args.model, num_classes=num_classes, pretrained=args.pretrained,
+                              weights_path=args.path).to(device)
 
     name = args.name
 
@@ -88,7 +88,7 @@ def main():
             optimizer.step()
 
             train_num += imgs.size(0)
-            train_loss += loss.item()
+            train_loss += loss.item() * imgs.size(0)
             train_accuracy += targets.eq(output.argmax(dim=1)).sum().item()
 
         # test
@@ -104,21 +104,23 @@ def main():
             loss = criterion(output, targets)
 
             test_num += imgs.size(0)
-            test_loss += loss.item()
+            test_loss += loss.item() * imgs.size(0)
             test_accuracy += targets.eq(output.argmax(dim=1)).sum().item()
 
         # Record the accuracy and loss of the total training step
         print(f"Train Loss    : {train_loss / train_num}")
         writer.add_scalar("train_loss", train_loss / train_num, epoch)
         print(f"Train Accuracy: {train_accuracy / train_num}")
-        writer.add_scalar("test_accuracy", test_accuracy / test_num, epoch)
+        writer.add_scalar("train_accuracy", train_accuracy / train_num, epoch)
         print(f"Test  Loss    : {test_loss / test_num}")
         writer.add_scalar("test_loss", test_loss / test_num, epoch)
         print(f"Test  Accuracy: {test_accuracy / test_num}")
         writer.add_scalar("test_accuracy", test_accuracy / test_num, epoch)
 
         # Save the training parameter file
-        torch.save(model.state_dict(), f"./parameter/{name}/{test_accuracy / test_num:.7f}-{epoch}.pth")
+        checkpoint = f"./parameter/{name}/{test_accuracy / test_num:.7f}-{epoch}.pth"
+        torch.save(model.backbone.state_dict(), checkpoint)
+        print(f"Saved checkpoint: {checkpoint}")
 
         # Adjust the learning rate
         scheduler.step()
